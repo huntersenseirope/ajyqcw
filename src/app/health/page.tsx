@@ -1,0 +1,12 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import type { Metadata } from "next";
+import { HealthPage } from "@/terminal/HealthPage";
+
+export const metadata: Metadata = {
+  title: "Health · BhaavScope",
+  description: "Why a number may be old: the Market Data Hub, data freshness, request budget, live sockets, background jobs and recent errors.",
+};
+
+export default function Health() {
+  return <HealthPage />;
+}

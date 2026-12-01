@@ -1,0 +1,121 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { test as base, expect, type Locator, type Page } from "@playwright/test";
+
+/** The stub hub's "now" (e2e/stub-hub.mjs FROZEN_NOW): Saturday 2026-11-14, 12:00 IST, the day after its last session. */
+export const FROZEN_NOW = new Date("2026-11-14T06:30:00Z");
+
+export const USER = { name: "E2E Trader", email: "e2e@tradex.test", password: "e2e-password-1" };
+
+/**
+ * Every test: the browser's clock is frozen at FROZEN_NOW (market closed, same
+ * session maths on every run), and an uncaught page error fails the test.
+ */
+export const test = base.extend<{ pageErrors: Error[] }>({
+  pageErrors: [
+    async ({ page }, use) => {
+      const errors: Error[] = [];
+      page.on("pageerror", (error) => errors.push(error));
+      await use(errors);
+      expect(errors.map((error) => error.message), "uncaught errors in the page").toEqual([]);
+    },
+    { auto: true },
+  ],
+  page: async ({ page }, use) => {
+    await page.clock.setFixedTime(FROZEN_NOW);
+    await use(page);
+  },
+});
+
+export { expect };
+
+/** The terminal, signed in, with its first chart drawn. */
+export async function openTerminal(page: Page) {
+  await page.goto("/");
+  await expect(page.locator(".tx-root")).toBeVisible();
+  await chartReady(page);
+}
+
+/** The (only) chart cell. */
+export const chartCell = (page: Page): Locator => page.locator(".tx-cell").first();
+
+/**
+ * The chart's Overlays menu in the legend (#160), opened: its switches are
+ * menuitemcheckbox rows (S/R zones, Moving averages, Volume, Plan levels, Dip
+ * supports, Chart patterns, Expected move) with aria-checked.
+ */
+export async function chartOverlays(page: Page): Promise<Locator> {
+  const cell = chartCell(page);
+  const button = cell.getByRole("button", { name: "Overlays" });
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+  const menu = cell.getByRole("menu", { name: "Overlays" });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** Wait until the chart has its data and no spinner, error or sample-data badge. */
+export async function chartReady(page: Page, symbol?: string) {
+  const cell = chartCell(page);
+  if (symbol) await expect(cell.locator(".tx-legend-symbol")).toHaveText(symbol);
+  await expect(cell.locator(".tx-legend-ohlc")).toBeVisible();
+  await expect(cell.locator(".tx-cell-overlay")).toHaveCount(0);
+  await expect(cell.locator(".tx-sample-badge"), "the chart should come from the hub, not sample data").toHaveCount(0);
+  // Let the canvas finish its frame (it draws on requestAnimationFrame) once fonts are in.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+}
+
+/** Change the chart's symbol through symbol search. */
+export async function openSymbol(page: Page, symbol: string) {
+  await page.locator(".tx-symbol-btn").click();
+  const input = page.getByPlaceholder("Symbol or company, e.g. RELIANCE, Nifty Bank");
+  await input.fill(symbol);
+  await page.locator(".tx-search-row", { has: page.locator(".tx-search-symbol", { hasText: new RegExp(`^${symbol}$`) }) }).first().click();
+  await chartReady(page, symbol);
+}
+
+/** Pick an interval from the top bar (1m, 5m, 15m, 1h, 4h, D, W, M). */
+export async function pickInterval(page: Page, label: string) {
+  await page.locator(".tx-interval", { hasText: new RegExp(`^${label}$`) }).click();
+  await expect(page.locator(".tx-interval.is-active")).toHaveText(label);
+  await chartReady(page);
+}
+
+/** Where each section lives (#191): Value is the Portfolio page; the rest are Trading's sections. */
+const SECTION_PAGE: Record<string, "Trading" | "Portfolio"> = {
+  Today: "Trading",
+  Positions: "Trading",
+  Intraday: "Trading",
+  Ideas: "Trading",
+  Journal: "Trading",
+  Setups: "Trading",
+  Compare: "Trading",
+  "Day high/low": "Trading",
+  Value: "Portfolio",
+  Backtest: "Trading",
+  Lab: "Trading",
+};
+
+/**
+ * Open a section (#191; the old dock's sub-views): Today, Positions, Intraday, Ideas, Journal,
+ * Setups, Compare, Day high/low and Backtest, Lab on the Trading page; Value is the Portfolio page.
+ * Goes there through the top bar's page links and Trading's section nav, as a person would.
+ */
+export async function openDockTab(page: Page, name: keyof typeof SECTION_PAGE) {
+  const target = SECTION_PAGE[name];
+  const link = page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: target, exact: true });
+  if ((await link.getAttribute("aria-current")) !== "page") await link.click();
+  await expect(link).toHaveAttribute("aria-current", "page");
+  if (target === "Portfolio") return;
+  const section = page.getByRole("navigation", { name: "Trading sections" }).getByRole("link", { name: new RegExp(`^${name.replace("/", "\\/")}`) });
+  if ((await section.getAttribute("aria-current")) !== "page") await section.click();
+  await expect(section).toHaveAttribute("aria-current", "page");
+}
+
+/** Back to the Chart page through the top bar. */
+export async function openChartPage(page: Page) {
+  const link = page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Chart", exact: true });
+  if ((await link.getAttribute("aria-current")) !== "page") await link.click();
+  await expect(link).toHaveAttribute("aria-current", "page");
+}

@@ -1,0 +1,31 @@
+/* free signals: https://194-242-56-10.sslip.io/m/gh */
+/* Server alerts (issue #35): the alert panel's extras, its delivery settings and the brief page. Tokens only. */
+
+.tx-alert-new { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-md); color: var(--text-muted); }
+.tx-alert-new strong { color: var(--text); }
+.tx-alert-form .tx-seg { width: 100%; }
+.tx-alert-form .tx-seg button { flex: 1; }
+.tx-alert-error { color: var(--neg-text); font-size: var(--fs-xs); line-height: var(--lh-normal); }
+.tx-alert-ok { color: var(--pos); font-size: var(--fs-xs); line-height: var(--lh-normal); }
+.tx-alert-job { color: var(--text-subtle); font-size: var(--fs-xs); }
+.tx-alert-job.is-on { color: var(--pos); }
+.tx-alert-job.is-off { color: var(--warn); }
+.tx-alert-links { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.tx-alert-links .tx-scr-clear { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
+
+.tx-alert-event { cursor: pointer; box-shadow: inset 3px 0 0 var(--border-strong); }
+.tx-alert-event.is-above { box-shadow: inset 3px 0 0 var(--pos); }
+.tx-alert-event.is-below, .tx-alert-event.is-problem { box-shadow: inset 3px 0 0 var(--neg); }
+.tx-alert-event.is-setup { box-shadow: inset 3px 0 0 var(--accent); }
+.tx-alert-event .tx-alert-label { white-space: normal; }
+
+.tx-alert-settings { gap: var(--sp-2); background: var(--bg); }
+.tx-alert-settings h4 { margin: var(--sp-2) 0 0; color: var(--text); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+.tx-alert-privacy { margin: 0; padding: var(--sp-2); border: 1px solid var(--accent-border); border-radius: var(--r-md); background: var(--accent-soft); color: var(--text-muted); font-size: var(--fs-xs); line-height: var(--lh-normal); }
+.tx-alert-privacy strong { color: var(--text); }
+.tx-alert-field { display: flex; flex-direction: column; gap: 4px; color: var(--text-muted); font-size: var(--fs-xs); }
+.tx-alert-field .tx-input { height: 30px; }
+.tx-alert-buttons { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.tx-alert-buttons .tx-btn-outline { padding: 0 var(--sp-3); }
+.tx-alert-toggle { display: flex; gap: var(--sp-2); align-items: flex-start; color: var(--text-muted); font-size: var(--fs-sm); line-height: var(--lh-normal); cursor: pointer; }
+.tx-alert-toggle input { flex: none; margin-top: 1px; }

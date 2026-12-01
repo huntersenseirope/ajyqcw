@@ -1,0 +1,304 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+"use client";
+
+import { useMemo, useState } from "react";
+import { formatPrice } from "@/core/format";
+import type { MarketRow, SectorStat } from "@/core/screener/screens";
+import type { SectorIndexStat } from "@/core/screener/sectorIndex";
+import { addPresetList, toggleShortlist, updateActiveCell, updateScreener, useTerminal, type MarketTab } from "./store";
+import { loadResultsCalendar, refreshScreener, resultsNote, useScreenerFeed, type ResultsEvent } from "@/client/screenerFeed";
+import { openIdea } from "./ideaActions";
+import { SymbolLogo } from "./Watchlist";
+import { Icons } from "./icons";
+import { QuadrantTag, RRG_NOTE, RotationChart, RotationTimeline } from "./SectorRotation";
+import { Button, DivergingBar, EmptyState, InfoTip, Pill, Segmented } from "./kit";
+import { istParts } from "@/core/market/session";
+
+const pct = (value: number, digits = 2) => (Number.isFinite(value) ? `${value >= 0 ? "+" : ""}${value.toFixed(digits)}%` : "—");
+const tone = (value: number) => (value > 0 ? "is-up" : value < 0 ? "is-down" : "");
+
+/** The Market side panel's sub-tabs (#159): Movers, Sectors and the Results calendar. */
+export function MarketPanel({ panel }: { panel: MarketTab }) {
+  if (panel === "movers") return <Movers />;
+  if (panel === "sectors") return <Sectors />;
+  return <Results />;
+}
+
+// ------------------------------------------------------------------ Movers
+
+const MOVER_TABS = [
+  { id: "gainers", label: "Gainers" },
+  { id: "losers", label: "Losers" },
+  { id: "active", label: "Volume" },
+  { id: "highs", label: "52W high" },
+] as const;
+
+function Movers() {
+  const market = useScreenerFeed((feed) => feed.data?.market);
+  const failed = useScreenerFeed((feed) => feed.data?.status === "error");
+  const universe = useScreenerFeed((feed) => feed.data?.universe?.label);
+  const [tab, setTab] = useState<(typeof MOVER_TABS)[number]["id"]>("gainers");
+  const rows = market?.[tab] ?? [];
+
+  return (
+    <>
+      <div className="tx-side-sub">
+        <Segmented label="Market movers" options={MOVER_TABS.map((entry) => ({ value: entry.id, label: entry.label }))} value={tab} onChange={setTab} size="sm" />
+        <span className="tx-side-note">{universe ?? "Screener universe"}</span>
+      </div>
+      <div className="tx-mk-cols">
+        <span>Symbol</span>
+        <span>Last</span>
+        <span>{tab === "active" ? "Vol×" : tab === "highs" ? "1M" : "Chg%"}</span>
+      </div>
+      <div className="tx-wl-list">
+        {!market && <EmptyState kind={failed ? "error" : "loading"} title={failed ? "Market movers are unavailable" : "Loading market movers"} onRetry={failed ? () => void refreshScreener() : undefined} />}
+        {market && !rows.length && <EmptyState title="No matching market movers" />}
+        {rows.map((row) => (
+          <MoverRow key={row.symbol} row={row} value={tab === "active" ? `${row.volRatio.toFixed(1)}×` : tab === "highs" ? pct(row.ret21, 1) : pct(row.changePct)} tone={tab === "active" ? "" : tone(tab === "highs" ? row.ret21 : row.changePct)} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function MoverRow({ row, value, tone: valueTone }: { row: MarketRow; value: string; tone: string }) {
+  const activeSymbol = useTerminal((state) => state.cells[state.activeCell].symbol);
+  const listed = useTerminal((state) => state.watchlist.includes(row.symbol));
+  const idea = useScreenerFeed((feed) => feed.ideas.get(row.symbol));
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={`tx-mk-row ${row.symbol === activeSymbol ? "is-active" : ""}`}
+      title={`${row.name} · ${row.industry}`}
+      onClick={() => (idea ? openIdea(row.symbol) : updateActiveCell({ symbol: row.symbol, interval: "1d" }))}
+      onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if (idea) openIdea(row.symbol); else updateActiveCell({ symbol: row.symbol, interval: "1d" }); } }}
+    >
+      <span className="tx-wl-symbol">
+        <SymbolLogo symbol={row.symbol} />
+        <span className="tx-wl-symbol-text" title={row.symbol}>{row.symbol}</span>
+        {idea && <Pill>{idea.hits.length}</Pill>}
+      </span>
+      <span className="tx-wl-num">{formatPrice(row.close)}</span>
+      <span className={`tx-wl-num ${valueTone}`}>{value}</span>
+      <button
+        type="button"
+        className={`tx-mk-star tx-star ${listed ? "is-on" : ""}`}
+        aria-label={listed ? "Remove from the open list" : "Add to the open list"}
+        title={listed ? "Remove from the open list" : "Add to the open list"}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleShortlist(row.symbol);
+        }}
+      >
+        <Icons.star size={14} filled={listed} />
+      </button>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Sectors
+
+const SECTOR_SORTS = [
+  { id: "change", label: "1D", title: "Median move today" },
+  { id: "ret5", label: "1W", title: "Median move over 5 sessions" },
+  { id: "ret21", label: "1M", title: "Median move over 21 sessions" },
+  { id: "rs", label: "RS", title: "RS-Ratio against NIFTY 500 (strongest first; bars show the 1M move)" },
+] as const;
+type SectorSort = (typeof SECTOR_SORTS)[number]["id"];
+
+/** Leading first, then Improving, Weakening, Lagging: the rotation view's order. */
+const QUADRANT_ORDER = { leading: 0, improving: 1, weakening: 2, lagging: 3 } as const;
+
+const sortValue = (sector: SectorStat, sort: SectorSort) => (sort === "rs" ? (sector.index?.rrg?.ratio ?? -Infinity) : sector[sort] || 0);
+
+function Sectors() {
+  const market = useScreenerFeed((feed) => feed.data?.market);
+  const failed = useScreenerFeed((feed) => feed.data?.status === "error");
+  const universe = useScreenerFeed((feed) => feed.data?.universe?.label);
+  const [sort, setSort] = useState<SectorSort>("change");
+  const [view, setView] = useState<"list" | "rotation">("list");
+  const [open, setOpen] = useState<string | null>(null);
+  const sectors = useMemo(() => {
+    const list = [...(market?.sectors ?? [])];
+    if (view === "rotation") {
+      const rank = (sector: SectorStat) => (sector.index?.rrg ? QUADRANT_ORDER[sector.index.rrg.quadrant] : 9);
+      return list.sort((a, b) => rank(a) - rank(b) || (b.index?.rrg?.ratio ?? 0) - (a.index?.rrg?.ratio ?? 0));
+    }
+    return list.sort((a, b) => sortValue(b, sort) - sortValue(a, sort));
+  }, [market, sort, view]);
+  const shown: "change" | "ret5" | "ret21" = view === "rotation" || sort === "rs" ? "ret21" : sort;
+  const max = Math.max(0.5, ...sectors.map((sector) => Math.abs(sector[shown] || 0)));
+  const toggle = (sector: string) => setOpen(open === sector ? null : sector);
+
+  return (
+    <>
+      <div className="tx-side-sub">
+        <div className="tx-sector-tools">
+          <Segmented label="Sort sectors by" options={SECTOR_SORTS.map((entry) => ({ value: entry.id, label: entry.label, title: entry.title }))} value={sort} onChange={(value) => { setSort(value); setView("list"); }} size="sm" />
+          <Button size="sm" pressed={view === "rotation"} onClick={() => setView(view === "rotation" ? "list" : "rotation")}>Rotation</Button>
+          <InfoTip label="About sector rotation">{RRG_NOTE}</InfoTip>
+        </div>
+        <span className="tx-side-note">{universe ?? "Universe"} · {view === "rotation" ? "NIFTY 500" : "Median move"}</span>
+      </div>
+      <div className="tx-wl-list">
+        {!market && <EmptyState kind={failed ? "error" : "loading"} title={failed ? "Sector moves are unavailable" : "Loading sector moves"} onRetry={failed ? () => void refreshScreener() : undefined} />}
+        {market && !sectors.length && <EmptyState title="No sector moves available" />}
+        {market && view === "rotation" && <RotationChart sectors={sectors} selected={open} onSelect={toggle} />}
+        {sectors.map((sector) => (
+          <SectorRow key={sector.sector} sector={sector} value={sector[shown]} max={max} open={open === sector.sector} onToggle={() => toggle(sector.sector)} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function SectorRow({ sector, value, max, open, onToggle }: { sector: SectorStat; value: number; max: number; open: boolean; onToggle: () => void }) {
+  return (
+    <div className={`tx-sector ${open ? "is-open" : ""}`}>
+      <button type="button" className="tx-sector-head" onClick={onToggle} aria-expanded={open}>
+        <span className="tx-sector-name" title={sector.sector}>{sector.sector}</span>
+        <DivergingBar value={value} max={max} label={`${sector.sector}: ${pct(value, 1)}`} valueText={pct(value, 1)} />
+      </button>
+      {open && (
+        <div className="tx-sector-body">
+          <div className="tx-sector-meta"><Pill>{sector.count} stocks</Pill><Pill tone={sector.breadth >= 0.5 ? "pos" : "neg"}>{Math.round(sector.breadth * 100)}% up</Pill></div>
+          {sector.index && <SectorIndexLine stat={sector.index} />}
+          {sector.index?.rrg && <RotationTimeline rrg={sector.index.rrg} />}
+          <div className="tx-sector-chips">
+            {sector.symbols.slice(0, 24).map((symbol) => (
+              <button type="button" key={symbol} className="tx-scr-chip" onClick={() => updateActiveCell({ symbol, interval: "1d" })}>
+                {symbol}
+              </button>
+            ))}
+          </div>
+          <div className="tx-setup-actions">
+            <button type="button" className="tx-btn-outline" onClick={() => updateScreener({ open: true, group: "all", sector: sector.sector })}>
+              <Icons.screener size={14} /> Setups in sector
+            </button>
+            <button type="button" className="tx-btn-small" onClick={() => addPresetList(sector.sector, sector.symbols)}>
+              Make a watchlist
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SYNTHETIC_NOTE =
+  "Not an NSE index: an equal-weight basket of today's members of this industry, rebuilt from NSE's daily prices by the Market Data Hub. Used where no NSE sector index has history going back as far as the stocks. Built from today's members, so its past has survivorship bias.";
+
+/** The sector's index (or synthetic basket) and its returns, end of day. Opens its chart. */
+function SectorIndexLine({ stat }: { stat: SectorIndexStat }) {
+  const asOf = stat.asOf ? new Date(stat.asOf).toISOString().slice(0, 10) : null;
+  return (
+    <div className="tx-sector-index" title={`Sector strength ranks on this series' 1-month return${asOf ? ` (close of ${asOf})` : ""}.`}>
+      {stat.synthetic && (
+        <span className="tx-tag tx-tag-synthetic" title={SYNTHETIC_NOTE}>
+          Synthetic
+        </span>
+      )}
+      <button type="button" className="tx-sector-index-name" onClick={() => updateActiveCell({ symbol: stat.symbol, interval: "1d" })} title={stat.synthetic ? SYNTHETIC_NOTE : `Open ${stat.name}`}>
+        {stat.synthetic ? `${stat.symbol} basket` : stat.name}
+      </button>
+      {stat.rrg && <QuadrantTag rrg={stat.rrg} />}
+      <span className={tone(stat.ret21)}>1M {pct(stat.ret21, 1)}</span>
+      <span className={tone(stat.vsNifty63)} title="3-month return minus NIFTY 50's over the same sessions">
+        vs NIFTY 3M {Number.isFinite(stat.vsNifty63) ? `${stat.vsNifty63 >= 0 ? "+" : ""}${stat.vsNifty63.toFixed(1)} pts` : "—"}
+      </span>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Results calendar
+
+function Results() {
+  const results = useScreenerFeed((feed) => feed.results);
+  const watchlist = useTerminal((state) => state.watchlist);
+  const [scope, setScope] = useState<"all" | "list">("all");
+  const days = useMemo(() => {
+    const inList = new Set(watchlist);
+    const events = (results?.events ?? []).filter((event) => scope === "all" || inList.has(event.symbol));
+    const grouped = new Map<number, ResultsEvent[]>();
+    for (const event of events) grouped.set(event.date, [...(grouped.get(event.date) ?? []), event]);
+    return [...grouped.entries()].sort((a, b) => a[0] - b[0]);
+  }, [results, watchlist, scope]);
+  const today = istParts().day;
+
+  return (
+    <>
+      <div className="tx-side-sub">
+        <Segmented label="Results scope" options={[{ value: "all", label: "All" }, { value: "list", label: "Open list" }]} value={scope} onChange={setScope} size="sm" />
+        <InfoTip label="About results calendar">NSE calendar · last week through five weeks ahead. Results screens use price and volume reactions.</InfoTip>
+      </div>
+      <div className="tx-wl-list">
+        {!results && <EmptyState kind="loading" title="Loading results calendar" />}
+        {results && !results.available && (
+          <EmptyState kind="error" title="Results calendar is unavailable" onRetry={() => void loadResultsCalendar(true)} />
+        )}
+        {results?.available && !days.length && <EmptyState title="No matching result dates" />}
+        {days.map(([date, events]) => (
+          <div key={date} className="tx-cal-day">
+            <div className={`tx-cal-date ${date === today ? "is-today" : date < today ? "is-past" : ""}`}>
+              {date === today ? "Today · " : ""}
+              {new Date(date).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })}
+              <span>{events.length}</span>
+            </div>
+            {events.map((event) => (
+              <CalendarRow key={`${event.symbol}-${event.date}`} event={event} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function CalendarRow({ event }: { event: ResultsEvent }) {
+  const activeSymbol = useTerminal((state) => state.cells[state.activeCell].symbol);
+  const listed = useTerminal((state) => state.watchlist.includes(event.symbol));
+  const idea = useScreenerFeed((feed) => feed.ideas.get(event.symbol));
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={`tx-mk-row tx-cal-row ${event.symbol === activeSymbol ? "is-active" : ""}`}
+      title={event.purpose}
+      onClick={() => updateActiveCell({ symbol: event.symbol, interval: "1d" })}
+      onKeyDown={(keyEvent) => { if (keyEvent.target === keyEvent.currentTarget && (keyEvent.key === "Enter" || keyEvent.key === " ")) { keyEvent.preventDefault(); updateActiveCell({ symbol: event.symbol, interval: "1d" }); } }}
+    >
+      <span className="tx-wl-symbol">
+        <SymbolLogo symbol={event.symbol} />
+        <span className="tx-wl-symbol-text">{event.symbol}</span>
+        {idea && <Pill>{idea.hits.length}</Pill>}
+      </span>
+      <span className="tx-cal-company">{event.company}</span>
+      <button
+        type="button"
+        className={`tx-mk-star tx-star ${listed ? "is-on" : ""}`}
+        aria-label={listed ? "Remove from the open list" : "Add to the open list"}
+        title={listed ? "Remove from the open list" : "Add to the open list"}
+        onClick={(clickEvent) => {
+          clickEvent.stopPropagation();
+          toggleShortlist(event.symbol);
+        }}
+      >
+        <Icons.star size={14} filled={listed} />
+      </button>
+    </div>
+  );
+}
+
+/** Small "Results in 3 days" pill for the setup card and screener rows. */
+export function ResultsBadge({ symbol, compact = false }: { symbol: string; compact?: boolean }) {
+  const event = useScreenerFeed((feed) => feed.results?.bySymbol.get(symbol));
+  const note = resultsNote(event);
+  if (!note) return null;
+  return (
+    <span className={`tx-results-badge ${note.soon ? "is-soon" : ""}`} title={`${note.text}${event ? ` · ${event.purpose}` : ""}`}>
+      {compact ? "R" : note.text}
+    </span>
+  );
+}
